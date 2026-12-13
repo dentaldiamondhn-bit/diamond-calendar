@@ -20,6 +20,7 @@ export interface EventInput {
   notes: string;
   description?: string;
   location?: string;
+  cubiculo?: 1 | 2 | null;
   event_type?: ClinicEvent['event_type'];
   status?: ClinicEvent['status'];
   priority?: ClinicEvent['priority'];

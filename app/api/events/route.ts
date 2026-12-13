@@ -25,6 +25,21 @@ function normalizeStoredTime(t?: string | null): string {
   return valid ? `${hh}:${mm}` : '';
 }
 
+function normalizeCubiculo(value: unknown): 1 | 2 | null {
+  if (value === null || value === undefined || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (n === 1 || n === 2) return n;
+  throw new ApiValidationError('cubiculo must be 1, 2, or null');
+}
+
+class ApiValidationError extends Error {
+  status = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = 'ApiValidationError';
+  }
+}
+
 export async function GET(req: NextRequest) {
   const authz = await authorizeCalendar();
   if ('response' in authz) return authz.response;
@@ -90,6 +105,7 @@ export async function POST(req: Request) {
       notes,
       description,
       location,
+      cubiculo,
       event_type,
       status,
       priority,
@@ -146,6 +162,8 @@ export async function POST(req: Request) {
 
     baseInsert.description = description || '';
     baseInsert.location = location || '';
+    const normalizedCubiculo = normalizeCubiculo(cubiculo);
+    baseInsert.cubiculo = normalizedCubiculo;
     baseInsert.event_type = event_type || 'appointment';
     baseInsert.status = status || 'scheduled';
     baseInsert.priority = priority || 'medium';
@@ -175,6 +193,9 @@ export async function POST(req: Request) {
     }
     return NextResponse.json(data, { status: 201 });
   } catch (err: any) {
+    if (err instanceof ApiValidationError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }
@@ -198,6 +219,9 @@ export async function PUT(req: Request) {
       const n = normalizeStoredTime(updates.end_time);
       if (n) updates.end_time = n;
       else delete updates.end_time;
+    }
+    if (Object.prototype.hasOwnProperty.call(updates, 'cubiculo')) {
+      updates.cubiculo = normalizeCubiculo(updates.cubiculo);
     }
 
     const supabase = createServerServiceClient();
@@ -338,6 +362,9 @@ export async function PUT(req: Request) {
 
     return NextResponse.json(data);
   } catch (err: any) {
+    if (err instanceof ApiValidationError) {
+      return NextResponse.json({ error: err.message }, { status: err.status });
+    }
     return NextResponse.json({ error: err.message }, { status: 500 });
   }
 }

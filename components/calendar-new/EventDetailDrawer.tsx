@@ -6,7 +6,7 @@ import { X, Trash2, Pencil, CopyPlus, Loader2, MapPin, UserRound, CalendarDays, 
 import { formatPhoneDisplay, createWhatsAppUrl, parsePhoneNumber } from '@/utils/phoneUtils';
 import AnimatedWhatsApp from '@/components/AnimatedWhatsApp';
 import type { ClinicEvent } from '@/lib/types-calendar';
-import { formatClock12 } from '@/calendario/timezone';
+import { formatClock12Compact, timeSpanAmPm, longDateEsHN } from '@/calendario/timezone';
 import {
   buildBirthdayWhatsAppMessage,
   ACTIVE_BIRTHDAY_PROMO,
@@ -78,23 +78,7 @@ const avatarFor = (u: DrawerInvitee) =>
 const MONOLITH_BASE = 'https://app.dentaldiamondhn.com';
 
 function timeSpan(e: ClinicEvent): string {
-  return `${formatClock12(e.start_time)} – ${formatClock12(e.end_time || e.start_time)}`;
-}
-
-// Long es-HN date strings for the WhatsApp reminder, hard-coded like DayDetail's
-// labels so the text is deterministic on every ICU (C24).
-const WEEKDAYS_LONG = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
-const MONTHS_LONG = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
-
-/** `2026-10-20` → `martes, 20 de octubre de 2026` (falls back to the raw key). */
-function longDateEsHN(dateKey: string): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateKey || '').trim());
-  if (!m) return dateKey || '';
-  const y = Number(m[1]);
-  const mo = Number(m[2]) - 1;
-  const d = Number(m[3]);
-  const weekday = new Date(Date.UTC(y, mo, d)).getUTCDay();
-  return `${WEEKDAYS_LONG[weekday]}, ${d} de ${MONTHS_LONG[mo]} de ${y}`;
+  return `${formatClock12Compact(e.start_time)} – ${formatClock12Compact(e.end_time || e.start_time)}`;
 }
 
 export default function EventDetailDrawer({ event, userId, onClose, onEdit, onDuplicate, onScheduleCita, onPrev, onNext, position, total, onDeleted }: Props) {
@@ -274,7 +258,7 @@ export default function EventDetailDrawer({ event, userId, onClose, onEdit, onDu
     ? createWhatsAppUrl(
         waNumber,
         event
-          ? `Buen dia se le recuerda su cita:\nDia: ${longDateEsHN(event.date)}\nHora: ${timeSpan(event)}\nAgradecemos su puntualidad.\nFavor confirmar su asistencia y de no poder asistir a su cita programada favor informar lo antes posible para poder reprogramar.\n*En caso de no confirmar asistencia se reasignara su cupo a otro paciente.*`
+          ? `Buen dia se le recuerda su cita:\nDia: ${longDateEsHN(event.date)}\nHora: ${timeSpanAmPm(event.start_time, event.end_time)}\nAgradecemos su puntualidad.\nFavor confirmar su asistencia y de no poder asistir a su cita programada favor informar lo antes posible para poder reprogramar.\n*En caso de no confirmar asistencia se reasignara su cupo a otro paciente.*`
           : '',
       )
     : '#';
@@ -531,6 +515,14 @@ export default function EventDetailDrawer({ event, userId, onClose, onEdit, onDu
                   <span className="text-slate-800 dark:text-slate-100">{event.location}</span>
                 </Row>
               )}
+
+              {event.cubiculo ? (
+                <Row icon={MapPin} label="Cubículo">
+                  <span className="inline-flex items-center rounded-full border border-cyan-200/80 bg-cyan-50/80 px-2.5 py-0.5 text-xs font-semibold text-cyan-700 dark:border-cyan-500/30 dark:bg-cyan-500/10 dark:text-cyan-200">
+                    Cubículo {event.cubiculo}
+                  </span>
+                </Row>
+              ) : null}
 
               {event.description && (
                 <Row icon={FileText} label="Descripción">

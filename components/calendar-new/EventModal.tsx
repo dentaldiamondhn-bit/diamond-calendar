@@ -17,6 +17,7 @@ import {
   Check,
   CopyPlus,
   Star,
+  MessageCircle,
 } from 'lucide-react';
 import { useForm, useController, type Control } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -48,10 +49,10 @@ import { CalendarRepository, isDentistConflictError, type EventInput } from '@/c
 import { useCalendarMutations } from '@/calendario/hooks/useCalendarData';
 import { useToast } from '@/components/calendar-new/Toast';
 import ConflictOverrideDialog from '@/components/calendar-new/ConflictOverrideDialog';
-import { formatClock12, normalizeTime, addHourToTime, addMinutesToTime, clinicClockTime, clinicWallClockTimestamp } from '@/calendario/timezone';
+import { formatClock12, normalizeTime, addHourToTime, addMinutesToTime, clinicClockTime, clinicWallClockTimestamp, formatClock12Compact, longDateEsHN } from '@/calendario/timezone';
 import { btnDanger, btnGhost, btnIcon, btnPrimary, btnSecondary, glassBar, glassOverlay } from '@/calendario/glass';
 import { cn } from '@/lib/utils';
-import { countries } from '@/utils/phoneUtils';
+import { countries, createWhatsAppUrl } from '@/utils/phoneUtils';
 import { formatPhoneNumber, getPhonePlaceholder } from '@/utils/formatUtils';
 
 /**
@@ -141,6 +142,18 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
   const [busy, setBusy] = useState(false);
   const [loadingChildren, setLoadingChildren] = useState(false);
   const [error, setError] = useState('');
+
+  // Post-create confirmation (mirrors the contacts "Agendar cita" flow): after a
+  // successful save the modal shows a Dia/Hora summary + WhatsApp confirm button.
+  const [savedConfirmation, setSavedConfirmation] = useState<{
+    name: string;
+    phone: string;
+    phoneCountry: string;
+    date: string;
+    start: string;
+    end: string;
+    procedure: string;
+  } | null>(null);
 
   // step 1 — patient search
   const [showPatientSearch, setShowPatientSearch] = useState(false);
@@ -288,6 +301,7 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
     setStep('details');
     setError('');
     setBusy(false);
+    setSavedConfirmation(null);
 
     if (!isCreate) {
       // edit mode — hydrate from the event + its children; drafts/prefill ignored
@@ -311,6 +325,7 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
         notes: e.notes || '',
         description: e.description || '',
         location: e.location || '',
+        cubiculo: e.cubiculo === 1 || e.cubiculo === 2 ? e.cubiculo : null,
         event_type: (e.event_type ?? 'appointment') as EventType,
         status: (e.status ?? 'scheduled') as EventStatus,
         priority: (e.priority ?? 'medium') as EventPriority,
@@ -345,6 +360,7 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
         notes: e.notes || '',
         description: e.description || '',
         location: e.location || '',
+        cubiculo: e.cubiculo === 1 || e.cubiculo === 2 ? e.cubiculo : null,
         event_type: (e.event_type ?? 'appointment') as EventType,
         status: (e.status ?? 'scheduled') as EventStatus,
         priority: (e.priority ?? 'medium') as EventPriority,
@@ -588,6 +604,7 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
         : '';
       const body: EventInput = {
         ...formData,
+        cubiculo: formData.cubiculo === 1 || formData.cubiculo === 2 ? formData.cubiculo : null,
         title: formData.title || `Cita con ${formData.patient_name}`,
         dentist: formData.dentist || dentistName || '',
       };
@@ -624,7 +641,19 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
       if (dateStr) clearEventDraft(dateStr);
       push(editingEvent ? 'Cita actualizada' : 'Cita creada', 'success');
       onSaved();
-      onClose();
+      if (editingEvent) {
+        onClose();
+      } else {
+        setSavedConfirmation({
+          name: formData.patient_name,
+          phone: formData.phone || '',
+          phoneCountry: formData.phone_country || '504',
+          date: formData.date,
+          start: formData.start_time,
+          end: formData.end_time,
+          procedure: formData.procedure || '',
+        });
+      }
     } catch (err) {
       if (isDentistConflictError(err)) {
         push(err.message, 'error');
@@ -703,6 +732,22 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
 
   if (!open) return null;
 
+  const closeAfterSave = () => {
+    setSavedConfirmation(null);
+    onClose();
+  };
+
+  const confirmWaLink = (() => {
+    const c = savedConfirmation;
+    if (!c?.phone) return '';
+    const digits = c.phone.replace(/\D/g, '');
+    if (!digits) return '';
+    const country = c.phoneCountry || '504';
+    const waNumber = digits.startsWith(country) ? digits : `${country}${digits}`;
+    const message = `Hola ${c.name || 'paciente'}, te confirmamos tu cita${c.procedure ? ` de ${c.procedure}` : ''}:\nDia: ${longDateEsHN(c.date)}\nHora: ${formatClock12Compact(c.start)} a ${formatClock12Compact(c.end)}\n¡Te esperamos!`;
+    return createWhatsAppUrl(waNumber, message);
+  })();
+
   return (
     <>
       <motion.div
@@ -730,12 +775,16 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
               </div>
               <div>
                 <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100 leading-tight">
-                  {isCreate ? 'Nueva cita' : 'Editar cita'}
+                  {savedConfirmation ? 'Cita agendada' : isCreate ? 'Nueva cita' : 'Editar cita'}
                 </h2>
                 <p className="text-xs text-slate-400">
-                  {step === 'details' && '1 de 3 · Detalles'}
-                  {step === 'timing' && '2 de 3 · Horario'}
-                  {step === 'invite' && '3 de 3 · Invitados y recordatorios'}
+                  {savedConfirmation
+                    ? 'Guardada correctamente'
+                    : step === 'details'
+                      ? '1 de 3 · Detalles'
+                      : step === 'timing'
+                        ? '2 de 3 · Horario'
+                        : '3 de 3 · Invitados y recordatorios'}
                 </p>
               </div>
             </div>
@@ -761,6 +810,42 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
             </div>
           )}
 
+          {savedConfirmation ? (
+            <div className="space-y-4 p-5">
+              <div className="space-y-3 rounded-xl border border-teal-400/35 bg-teal-400/10 p-4 text-center">
+                <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full border border-teal-400/35 bg-teal-400/15 text-teal-600 dark:text-teal-200">
+                  <Check size={20} />
+                </div>
+                <p className="text-sm text-slate-700 dark:text-slate-200">
+                  La cita de <span className="font-semibold">{savedConfirmation.name}</span> fue guardada en la agenda de la clínica.
+                </p>
+                <div className="space-y-1 text-sm text-slate-600 dark:text-slate-300">
+                  <p>
+                    <span className="font-semibold">Dia:</span> {longDateEsHN(savedConfirmation.date)}
+                  </p>
+                  <p>
+                    <span className="font-semibold">Hora:</span> {formatClock12Compact(savedConfirmation.start)} a {formatClock12Compact(savedConfirmation.end)}
+                  </p>
+                </div>
+                {confirmWaLink && (
+                  <a
+                    href={confirmWaLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => push('Confirmación enviada por WhatsApp', 'success')}
+                    className="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-emerald-700"
+                  >
+                    <MessageCircle size={16} /> Enviar confirmación por WhatsApp
+                  </a>
+                )}
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button type="button" onClick={closeAfterSave} className={cn(btnPrimary, 'px-5')}>
+                  Cerrar
+                </button>
+              </div>
+            </div>
+          ) : (
           <form
             onSubmit={onSave}
             onKeyDown={(e) => {
@@ -879,9 +964,22 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
                   <TextArea rows={2} placeholder="Detalles de la cita…" {...register('description')} />
                 </Field>
 
-                <Field label="Ubicación">
-                  <TextInput placeholder="Clínica / Consultorio" {...register('location')} />
-                </Field>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Field label="Ubicación">
+                    <TextInput placeholder="Clínica / Consultorio" {...register('location')} />
+                  </Field>
+                  <Field label="Cubículo">
+                    <Select
+                      {...register('cubiculo', {
+                        setValueAs: (v) => (v === '' || v === null || v === undefined ? null : Number(v) as 1 | 2),
+                      })}
+                    >
+                      <option value="">Sin asignar</option>
+                      <option value="1">Cubículo 1</option>
+                      <option value="2">Cubículo 2</option>
+                    </Select>
+                  </Field>
+                </div>
               </>
             )}
 
@@ -1252,6 +1350,7 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
               </div>
             </div>
           </form>
+          )}
         </motion.div>
       </motion.div>
 
