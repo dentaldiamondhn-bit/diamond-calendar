@@ -178,7 +178,7 @@ export default function DayDetail({ dateStr, events, onClose, onEditEvent, onDup
                               ) : null}
                             </span>
                             <span className="mt-0.5 block truncate text-sm font-medium text-slate-800 dark:text-slate-100">
-                              {e.patient_name}
+                              {e.patient_name ?? 'Sin paciente'}
                             </span>
                             {isDob ? (
                               <span className="mt-1 block truncate text-xs italic text-slate-400">

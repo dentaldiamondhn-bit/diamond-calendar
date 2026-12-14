@@ -103,7 +103,7 @@ export default function CalendarGrid({ currentDate, events, selectedDate, onSele
                     className="text-[10px] sm:text-xs truncate rounded px-1 py-0.5 text-white font-medium"
                     style={{ backgroundColor: e.color }}
                   >
-                    {e.start_time} {e.patient_name}
+                    {e.start_time} {e.patient_name ?? 'Sin paciente'}
                   </div>
                 ))}
                 {dayEvents.length > 3 && (
