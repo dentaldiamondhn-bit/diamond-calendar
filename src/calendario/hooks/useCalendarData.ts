@@ -13,6 +13,7 @@ import { useMemo } from 'react';
 import type { ClinicEvent, Task, Reminder, EventReminder } from '@/lib/types-calendar';
 import {
   CalendarRepository,
+  ApiError,
   type EventInput,
   type EventRange,
 } from '@/calendario/calendarRepository';
@@ -119,6 +120,11 @@ export function useCalendarMutations(): CalendarMutations {
     mutationFn: (payload: EventInput) => CalendarRepository.createEvent(payload),
     // Fire-and-forget: modal closes instantly; SSE + background refetch settle cache.
     onSettled: () => { void invalidateAll(); },
+    // Silently drop 409 Conflict errors from console (handled by UI)
+    onError: (err) => {
+      const error = err as ApiError;
+      if (error.status === 409) return error;
+    },
   });
   const updateEvent = useMutation({
     mutationFn: ({ id, updates }: { id: number; updates: Partial<EventInput> }) =>
@@ -140,11 +146,15 @@ export function useCalendarMutations(): CalendarMutations {
       });
       return { snapshot };
     },
-    onError: (_err, _vars, ctx) => {
+    onError: (err, _vars, ctx) => {
+      // Rollback optimistic update on error
       if (!ctx?.snapshot) return;
       ctx.snapshot.forEach((data, key) => {
         queryClient.setQueryData<ClinicEvent[]>(key, data);
       });
+      // Silently drop 409 Conflict errors from console (handled by UI)
+      const error = err as ApiError;
+      if (error.status === 409) return error;
     },
     // Fire-and-forget: optimistic update already applied; background refetch confirms.
     onSettled: () => { void invalidateAll(); },
