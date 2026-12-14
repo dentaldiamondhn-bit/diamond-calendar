@@ -58,6 +58,24 @@ export function isDentistConflictError(err: unknown): err is ApiError {
   );
 }
 
+/** True when the server refused the save because the selected cubicle is double-booked. */
+export function isCubicleConflictError(err: unknown): err is ApiError & {
+  conflict: {
+    cubiculo: 1 | 2;
+    conflictingEvent: { patient_name: string; dentist?: string; start_time: string; end_time: string };
+    otherCubiculoFree: boolean;
+    suggestedCubiculo: 1 | 2 | null;
+  };
+} {
+  return (
+    err instanceof ApiError &&
+    err.code === 'CUBICULO_CONFLICT' &&
+    !!err.payload &&
+    typeof err.payload === 'object' &&
+    'conflict' in (err.payload as object)
+  );
+}
+
 /** The conflicting bookings carried by a schedule-conflict rejection. */
 export function dentistConflictsOf(err: unknown): Array<DentistConflict | InviteeConflict> {
   if (err instanceof ApiError && err.payload && typeof err.payload === 'object') {

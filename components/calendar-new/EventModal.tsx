@@ -45,10 +45,11 @@ import {
   clearEventDraft,
   type DraftInvitee,
 } from '@/calendario/event/eventDraft';
-import { CalendarRepository, isDentistConflictError, type EventInput } from '@/calendario/calendarRepository';
+import { CalendarRepository, isDentistConflictError, isCubicleConflictError, type EventInput } from '@/calendario/calendarRepository';
 import { useCalendarMutations } from '@/calendario/hooks/useCalendarData';
 import { useToast } from '@/components/calendar-new/Toast';
 import ConflictOverrideDialog from '@/components/calendar-new/ConflictOverrideDialog';
+import CubicleConflictWarningModal from '@/components/calendar-new/CubicleConflictWarningModal';
 import { formatClock12, normalizeTime, addHourToTime, addMinutesToTime, clinicClockTime, clinicWallClockTimestamp, formatClock12Compact, longDateEsHN } from '@/calendario/timezone';
 import { btnDanger, btnGhost, btnIcon, btnPrimary, btnSecondary, glassBar, glassOverlay } from '@/calendario/glass';
 import { cn } from '@/lib/utils';
@@ -197,6 +198,16 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
   // Server-side dentist conflict (409 DENTIST_CONFLICT) — offer a force-save.
   const [conflict, setConflict] = useState<{ message: string; formData: EventFormValues } | null>(null);
   const [conflictBusy, setConflictBusy] = useState(false);
+
+  // Server-side cubicle conflict (409 CUBICULO_CONFLICT) — offer switch to other cubicle or force-save.
+  const [cubicleConflict, setCubicleConflict] = useState<{
+    cubiculo: 1 | 2;
+    conflictingEvent: { patient_name: string; dentist?: string; start_time: string; end_time: string };
+    otherCubiculoFree: boolean;
+    suggestedCubiculo: 1 | 2 | null;
+    formData: EventFormValues;
+  } | null>(null);
+  const [cubicleConflictBusy, setCubicleConflictBusy] = useState(false);
 
   const isCreate = !editingEvent;
 
@@ -658,6 +669,9 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
       if (isDentistConflictError(err)) {
         push(err.message, 'error');
         setConflict({ message: err.message, formData });
+      } else if (isCubicleConflictError(err)) {
+        push(err.message, 'error');
+        setCubicleConflict({ ...err.conflict, formData });
       } else {
         setError('No se pudo guardar la cita. Inténtalo de nuevo.');
       }
@@ -675,6 +689,30 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
       await persistSave(formData, true);
     } finally {
       setConflictBusy(false);
+    }
+  };
+
+  const handleCubicleSwitchAndSave = async () => {
+    if (!cubicleConflict) return;
+    const formData = { ...cubicleConflict.formData, cubiculo: cubicleConflict.suggestedCubiculo };
+    setCubicleConflictBusy(true);
+    setCubicleConflict(null);
+    try {
+      await persistSave(formData, false);
+    } finally {
+      setCubicleConflictBusy(false);
+    }
+  };
+
+  const handleCubicleSaveAnyway = async () => {
+    if (!cubicleConflict) return;
+    const formData = cubicleConflict.formData;
+    setCubicleConflictBusy(true);
+    setCubicleConflict(null);
+    try {
+      await persistSave(formData, true);
+    } finally {
+      setCubicleConflictBusy(false);
     }
   };
 
@@ -1362,6 +1400,15 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
         message={conflict?.message ?? ''}
         onCancel={() => setConflict(null)}
         onConfirm={() => void confirmConflictOverride()}
+      />
+
+      <CubicleConflictWarningModal
+        conflict={cubicleConflict}
+        open={!!cubicleConflict}
+        busy={cubicleConflictBusy}
+        onCancel={() => setCubicleConflict(null)}
+        onSwitchAndSave={() => void handleCubicleSwitchAndSave()}
+        onSaveAnyway={() => void handleCubicleSaveAnyway()}
       />
     </>
   );
