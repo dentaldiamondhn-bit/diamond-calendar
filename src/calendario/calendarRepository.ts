@@ -48,6 +48,14 @@ export class ApiError extends Error {
     this.code = code;
     this.payload = payload;
   }
+
+  /** Convenience getter for cubicle conflict payloads (POST/PUT return conflict at top level). */
+  get conflict(): { cubiculo: 1 | 2; conflictingEvent: { patient_name: string; dentist?: string; start_time: string; end_time: string }; otherCubiculoFree: boolean; suggestedCubiculo: 1 | 2 | null } | undefined {
+    if (this.payload && typeof this.payload === 'object' && 'conflict' in this.payload) {
+      return (this.payload as { conflict: { cubiculo: 1 | 2; conflictingEvent: { patient_name: string; dentist?: string; start_time: string; end_time: string }; otherCubiculoFree: boolean; suggestedCubiculo: 1 | 2 | null } }).conflict;
+    }
+    return undefined;
+  }
 }
 
 /** True when the server refused the save because someone's schedule is double-booked. */
