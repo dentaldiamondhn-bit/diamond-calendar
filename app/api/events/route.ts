@@ -218,10 +218,18 @@ export async function GET(req: NextRequest) {
       .map((r) => Number(r.event_id))
       .filter((n) => Number.isFinite(n));
 
-    // Single PostgREST `or` group: `user_id in (owned) OR id in (invited)`.
-    // Chaining `.in()` + `.or()` here would AND the two branches instead, hiding
-    // invitee events (and every owned event once any invitee row exists).
-    const orParts = [`user_id.in.(${aliasIds.join(',')})`];
+    // `or` group: owned events are scoped to the active clinic branch, while
+    // invited events stay visible across branches so an invitee from another
+    // location sees the event in their calendar. Filtering the whole query by
+    // location here would hide cross-location invitations.
+    const orParts: string[] = [];
+    if (locationFilter) {
+      orParts.push(
+        `and(user_id.in.(${aliasIds.join(',')}),location_id.eq.${locationFilter})`
+      );
+    } else {
+      orParts.push(`user_id.in.(${aliasIds.join(',')})`);
+    }
     if (inviteeEventIds.length > 0) {
       orParts.push(`id.in.(${inviteeEventIds.join(',')})`);
     }
@@ -229,7 +237,6 @@ export async function GET(req: NextRequest) {
 
     if (dateFrom) query = query.gte('date', dateFrom);
     if (dateTo) query = query.lte('date', dateTo);
-    if (locationFilter) query = query.eq('location_id', locationFilter);
 
     const { data, error: dbError } = await query
       .order('date', { ascending: true })

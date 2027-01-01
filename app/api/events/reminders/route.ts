@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerServiceClient } from '@/lib/supabase/server';
 import { authorizeCalendar } from '@/lib/calendarAuth';
+import { calendarAliasIds } from '@/lib/calendarDevBridge';
 
 export const runtime = 'nodejs';
 
@@ -27,11 +28,12 @@ export async function GET(req: NextRequest) {
 
   try {
     const supabase = createServerServiceClient();
+    const aliasIds = calendarAliasIds(userId);
 
     const { data: inviteeRows } = await supabase
       .from('event_invitees')
       .select('event_id')
-      .eq('user_id', userId)
+      .in('user_id', aliasIds)
       .in('event_id', ids);
     const inviteeEventIds = new Set(
       (inviteeRows ?? []).map((r) => Number(r.event_id)).filter(Number.isFinite)
@@ -44,7 +46,7 @@ export async function GET(req: NextRequest) {
     if (eventsError) throw eventsError;
 
     const visible = (events ?? []).filter(
-      (e) => e.user_id === userId || inviteeEventIds.has(Number(e.id))
+      (e) => aliasIds.includes(e.user_id) || inviteeEventIds.has(Number(e.id))
     );
     if (visible.length === 0) return NextResponse.json([]);
 
