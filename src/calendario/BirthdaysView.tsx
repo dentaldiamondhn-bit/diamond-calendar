@@ -10,13 +10,9 @@ import {
   promoPayload,
 } from '@/calendario/birthdayTemplates';
 import { createWhatsAppUrl, formatPhoneDisplay } from '@/utils/phoneUtils';
-import { chipCls, glassCard, glassBar, glassChip, btnSecondary, btnGhost, btnPrimary } from '@/calendario/glass';
+import { chipCls, glassCard, glassBar, btnSecondary, btnGhost } from '@/calendario/glass';
 import { cn } from '@/lib/utils';
-
-/** Clinic-local month key (YYYY-MM). */
-function monthKey(date: Date): string {
-  return clinicDateKey(date).slice(0, 7);
-}
+import { useActiveClinicLocation } from '@/hooks/useActiveClinicLocation';
 
 /** es-HN short weekday + day for a date key (e.g. "Sáb 21 Nov"). */
 function shortEsHN(dateKey: string): string {
@@ -32,7 +28,7 @@ function shortEsHN(dateKey: string): string {
 }
 
 /** Validate a patient phone: must exist, have >=8 digits, and not be a repeated dummy pattern. */
-function isValidPhone(phone?: string, countryCode?: string): boolean {
+function isValidPhone(phone?: string): boolean {
   if (!phone) return false;
   const digits = phone.replace(/\D/g, '');
   if (digits.length < 8) return false;
@@ -52,6 +48,7 @@ interface Props {
 }
 
 export default function BirthdaysView({ dobEvents, monthKey: selectedMonthKey, onScheduleCita }: Props) {
+  const { location: activeLocation } = useActiveClinicLocation();
   const [searchQuery, setSearchQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'pending'>('all');
   const [includePromo, setIncludePromo] = useState(ACTIVE_BIRTHDAY_PROMO.enabledByDefault);
@@ -123,13 +120,14 @@ export default function BirthdaysView({ dobEvents, monthKey: selectedMonthKey, o
 
   const handleSendWish = useCallback(
     async (event: ClinicEvent) => {
-      if (!isValidPhone(event.phone, event.phone_country)) return;
+      if (!isValidPhone(event.phone)) return;
       setSending((prev) => new Set([...prev, event.id]));
       try {
         const message = buildBirthdayWhatsAppMessage({
           patientName: event.patient_name,
           includePromo,
           promoConfig: ACTIVE_BIRTHDAY_PROMO,
+          location: activeLocation,
         });
         const wishBody: Record<string, unknown> = {
           patient_id: event.patient_id,
@@ -160,12 +158,12 @@ export default function BirthdaysView({ dobEvents, monthKey: selectedMonthKey, o
         });
       }
     },
-    [includePromo],
+    [includePromo, activeLocation],
   );
 
   const isAlreadyWished = (ev: ClinicEvent) => ev.notes === 'Ya felicitado este año';
 
-  const isInvalidPhone = (ev: ClinicEvent) => !isValidPhone(ev.phone, ev.phone_country);
+  const isInvalidPhone = (ev: ClinicEvent) => !isValidPhone(ev.phone);
 
   const renderDateSection = (dateKey: string, label: string, sectionClass: string) => {
     const dayEvents = (visibleByDate.get(dateKey) ?? []).sort(

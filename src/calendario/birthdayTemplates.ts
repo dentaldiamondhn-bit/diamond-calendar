@@ -5,6 +5,7 @@
  * optional birthday offer to the WhatsApp greeting without touching the cron
  * or DOB projection logic.
  */
+import { getClinicName, type ClinicLocationDisplay } from '@/lib/clinicDisplay';
 
 export interface BirthdayPromoConfig {
   code: string;
@@ -38,7 +39,7 @@ function expirationDateEsHN(daysFromNow: number): string {
 /** Build the WhatsApp birthday message in Spanish (es-HN).
  *
  *  Base greeting:
- *    ¡Feliz cumpleaños! 🎂 En Clínica Dental Diamond nos importa tu salud
+ *    ¡Feliz cumpleaños! 🎂 En [Clinic Name] nos importa tu salud
  *    y tu sonrisa. ¡Que tengas un día maravilloso!
  *
  *  When includePromo is true, appends:
@@ -49,13 +50,16 @@ export function buildBirthdayWhatsAppMessage({
   patientName,
   includePromo = false,
   promoConfig = ACTIVE_BIRTHDAY_PROMO,
+  location,
 }: {
   patientName: string;
   includePromo?: boolean;
   promoConfig?: BirthdayPromoConfig;
+  location?: ClinicLocationDisplay | null;
 }): string {
+  const clinicName = getClinicName(location);
   const lines: string[] = [
-    `¡Feliz cumpleaños! 🎂 En Clínica Dental Diamond nos importa tu salud y tu sonrisa. ¡Que tengas un día maravilloso, ${patientName}!`,
+    `¡Feliz cumpleaños! 🎂 En ${clinicName} nos importa tu salud y tu sonrisa. ¡Que tengas un día maravilloso, ${patientName}!`,
   ];
 
   if (includePromo && promoConfig) {

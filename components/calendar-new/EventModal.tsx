@@ -53,6 +53,10 @@ import CubicleConflictWarningModal from '@/components/calendar-new/CubicleConfli
 import { formatClock12, normalizeTime, addHourToTime, addMinutesToTime, clinicClockTime, clinicWallClockTimestamp, formatClock12Compact, longDateEsHN } from '@/calendario/timezone';
 import { btnDanger, btnGhost, btnIcon, btnPrimary, btnSecondary, glassBar, glassOverlay } from '@/calendario/glass';
 import { cn } from '@/lib/utils';
+import { useActiveClinicLocation } from '@/hooks/useActiveClinicLocation';
+import { getClinicBusinessHours } from '@/lib/clinicHours';
+import { defaultCubicleForLocation, getActiveClinicCubicles } from '@/lib/clinicCubicles';
+import { getClinicContactLines } from '@/lib/clinicDisplay';
 import { countries, createWhatsAppUrl } from '@/utils/phoneUtils';
 import { formatPhoneNumber, getPhonePlaceholder } from '@/utils/formatUtils';
 
@@ -138,6 +142,7 @@ const avatarFor = (u: DraftInvitee) =>
 export default function EventModal({ open, onClose, onSaved, dateStr, editingEvent, prefill, duplicateOf, onDuplicate }: Props) {
   const { push } = useToast();
   const mutations = useCalendarMutations();
+  const { location: activeLocation, locations } = useActiveClinicLocation();
 
   const [step, setStep] = useState<Step>('details');
   const [busy, setBusy] = useState(false);
@@ -154,6 +159,7 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
     start: string;
     end: string;
     procedure: string;
+    locationId: string;
   } | null>(null);
 
   // step 1 — patient search
@@ -201,10 +207,12 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
 
   // Server-side cubicle conflict (409 CUBICULO_CONFLICT) — offer switch to other cubicle or force-save.
   const [cubicleConflict, setCubicleConflict] = useState<{
-    cubiculo: 1 | 2;
+    cubiculo: number;
+    cubicleName?: string;
     conflictingEvent: { patient_name: string; dentist?: string; start_time: string; end_time: string };
     otherCubiculoFree: boolean;
-    suggestedCubiculo: 1 | 2 | null;
+    suggestedCubiculo: number | null;
+    suggestedCubicleName?: string | null;
     formData: EventFormValues;
   } | null>(null);
   const [cubicleConflictBusy, setCubicleConflictBusy] = useState(false);
@@ -238,6 +246,10 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
   });
 
   const values = watch();
+
+  const selectedClinicLocation = locations.find((l) => l.id === values.location_id) ?? activeLocation;
+  const cubicleOptions = getActiveClinicCubicles(selectedClinicLocation?.cubicles);
+  const showCubicleSelector = cubicleOptions.length > 1;
 
   // Auto-tint (request): each Procedimiento carries its own color, so the
   // instant a procedure is chosen the event adopts that tint. No procedure →
@@ -321,6 +333,15 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
       autoEndRef.current = false;
       sessionStartRef.current = start;
       const editPhone = phoneOnOpen(e.phone, e.phone_country);
+      const editLocationId = e.location_id || activeLocation?.id || '';
+      const editLocation = locations.find((l) => l.id === editLocationId) ?? activeLocation;
+      const editCubicles = getActiveClinicCubicles(editLocation?.cubicles);
+      const editCubiculo =
+        typeof e.cubiculo === 'number' && e.cubiculo > 0
+          ? e.cubiculo
+          : editCubicles.length === 1
+            ? editCubicles[0].id
+            : null;
       reset({
         title: e.title || '',
         patient_name: e.patient_name || '',
@@ -336,7 +357,8 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
         notes: e.notes || '',
         description: e.description || '',
         location: e.location || '',
-        cubiculo: e.cubiculo === 1 || e.cubiculo === 2 ? e.cubiculo : null,
+        location_id: editLocationId,
+        cubiculo: editCubiculo,
         event_type: (e.event_type ?? 'appointment') as EventType,
         status: (e.status ?? 'scheduled') as EventStatus,
         priority: (e.priority ?? 'medium') as EventPriority,
@@ -356,6 +378,15 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
       autoEndRef.current = false;
       sessionStartRef.current = start;
       const dupPhone = phoneOnOpen(e.phone, e.phone_country);
+      const dupLocationId = e.location_id || activeLocation?.id || '';
+      const dupLocation = locations.find((l) => l.id === dupLocationId) ?? activeLocation;
+      const dupCubicles = getActiveClinicCubicles(dupLocation?.cubicles);
+      const dupCubiculo =
+        typeof e.cubiculo === 'number' && e.cubiculo > 0
+          ? e.cubiculo
+          : dupCubicles.length === 1
+            ? dupCubicles[0].id
+            : null;
       reset({
         title: e.title || '',
         patient_name: e.patient_name || '',
@@ -371,7 +402,8 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
         notes: e.notes || '',
         description: e.description || '',
         location: e.location || '',
-        cubiculo: e.cubiculo === 1 || e.cubiculo === 2 ? e.cubiculo : null,
+        location_id: dupLocationId,
+        cubiculo: dupCubiculo,
         event_type: (e.event_type ?? 'appointment') as EventType,
         status: (e.status ?? 'scheduled') as EventStatus,
         priority: (e.priority ?? 'medium') as EventPriority,
@@ -387,6 +419,11 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
 
     // create mode — prefill from the RBC slot (C17) + optional draft prompt (C20)
     const base = defaultEventForm();
+    const hours = getClinicBusinessHours(activeLocation?.business_hours);
+    base.start_time = hours.open;
+    base.end_time = addMinutesToTime(hours.open, 30);
+    base.location_id = activeLocation?.id || '';
+    base.cubiculo = defaultCubicleForLocation(activeLocation?.cubicles);
     if (dateStr) base.date = dateStr;
     if (prefill) {
       base.start_time = prefill.start || base.start_time;
@@ -458,6 +495,21 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
     setDraftAvailable(!!draft && draft.values.date === dateStr);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingEvent, dateStr, prefill, duplicateOf]);
+
+  // Keep the hidden clinic/cubicle values consistent once locations load.
+  useEffect(() => {
+    if (!open || locations.length === 0) return;
+    const source = locations.find((l) => l.id === values.location_id) ?? activeLocation;
+    if (!source) return;
+    if (isCreate && !duplicateOf && !values.location_id) {
+      setValue('location_id', source.id, { shouldDirty: false });
+    }
+    const activeCubicles = getActiveClinicCubicles(source.cubicles);
+    const current = typeof values.cubiculo === 'number' ? values.cubiculo : null;
+    if (current !== null && activeCubicles.some((c) => c.id === current)) return;
+    const next = activeCubicles.length === 1 ? activeCubicles[0].id : null;
+    if (next !== current) setValue('cubiculo', next, { shouldDirty: false });
+  }, [open, locations, activeLocation, values.location_id, values.cubiculo, isCreate, duplicateOf, setValue]);
 
   // Smart end-time sync (request): while auto-mode is armed, end follows start
   // by +30m. Once the user takes over the end field, only an ordering violation
@@ -615,7 +667,11 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
         : '';
       const body: EventInput = {
         ...formData,
-        cubiculo: formData.cubiculo === 1 || formData.cubiculo === 2 ? formData.cubiculo : null,
+        location_id: formData.location_id || activeLocation?.id || '',
+        cubiculo:
+          typeof formData.cubiculo === 'number' && formData.cubiculo > 0
+            ? formData.cubiculo
+            : null,
         title: formData.title || `Cita con ${formData.patient_name}`,
         dentist: formData.dentist || dentistName || '',
       };
@@ -663,6 +719,7 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
           start: formData.start_time,
           end: formData.end_time,
           procedure: formData.procedure || '',
+          locationId: formData.location_id || activeLocation?.id || '',
         });
       }
     } catch (err) {
@@ -693,7 +750,7 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
   };
 
   const handleCubicleSwitchAndSave = async () => {
-    if (!cubicleConflict) return;
+    if (!cubicleConflict || cubicleConflict.suggestedCubiculo == null) return;
     const formData = { ...cubicleConflict.formData, cubiculo: cubicleConflict.suggestedCubiculo };
     setCubicleConflictBusy(true);
     setCubicleConflict(null);
@@ -782,7 +839,10 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
     if (!digits) return '';
     const country = c.phoneCountry || '504';
     const waNumber = digits.startsWith(country) ? digits : `${country}${digits}`;
-    const message = `Hola ${c.name || 'paciente'}, te confirmamos tu cita${c.procedure ? ` de ${c.procedure}` : ''}:\nDia: ${longDateEsHN(c.date)}\nHora: ${formatClock12Compact(c.start)} a ${formatClock12Compact(c.end)}\n¡Te esperamos!`;
+    const clinic = locations.find((l) => l.id === c.locationId) ?? activeLocation;
+    const contactLines = getClinicContactLines(clinic);
+    const clinicBlock = contactLines.length ? `\n${contactLines.join('\n')}` : '';
+    const message = `Hola ${c.name || 'paciente'}, te confirmamos tu cita${c.procedure ? ` de ${c.procedure}` : ''}:\nDia: ${longDateEsHN(c.date)}\nHora: ${formatClock12Compact(c.start)} a ${formatClock12Compact(c.end)}${clinicBlock}\n¡Te esperamos!`;
     return createWhatsAppUrl(waNumber, message);
   })();
 
@@ -1006,17 +1066,26 @@ export default function EventModal({ open, onClose, onSaved, dateStr, editingEve
                   <Field label="Ubicación">
                     <TextInput placeholder="Clínica / Consultorio" {...register('location')} />
                   </Field>
-                  <Field label="Cubículo">
-                    <Select
-                      {...register('cubiculo', {
-                        setValueAs: (v) => (v === '' || v === null || v === undefined ? null : Number(v) as 1 | 2),
-                      })}
-                    >
-                      <option value="">Sin asignar</option>
-                      <option value="1">Cubículo 1</option>
-                      <option value="2">Cubículo 2</option>
-                    </Select>
-                  </Field>
+                  {showCubicleSelector ? (
+                    <Field label="Cubículo">
+                      <Select
+                        {...register('cubiculo', {
+                          setValueAs: (v) => {
+                            if (v === '' || v === null || v === undefined) return null;
+                            const n = Number(v);
+                            return Number.isInteger(n) && n > 0 ? n : null;
+                          },
+                        })}
+                      >
+                        <option value="">Sin asignar</option>
+                        {cubicleOptions.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </Select>
+                    </Field>
+                  ) : null}
                 </div>
               </>
             )}

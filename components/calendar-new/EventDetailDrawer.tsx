@@ -12,6 +12,9 @@ import {
   ACTIVE_BIRTHDAY_PROMO,
   promoPayload,
 } from '@/calendario/birthdayTemplates';
+import { useActiveClinicLocation } from '@/hooks/useActiveClinicLocation';
+import { getClinicContactLines } from '@/lib/clinicDisplay';
+import { getCubicleColor, getCubicleLabel } from '@/lib/clinicCubicles';
 import {
   EVENT_TYPE_LABELS,
   STATUS_LABELS,
@@ -85,6 +88,10 @@ export default function EventDetailDrawer({ event, userId, onClose, onEdit, onDu
   const { push } = useToast();
   const removeEvent = useCalendarMutations().deleteEvent;
   const isOwner = !!event && event.user_id === userId;
+  const { location: activeLocation, locations } = useActiveClinicLocation();
+  const eventLocation =
+    (event?.location_id ? locations.find((l) => l.id === event.location_id) : null) ??
+    activeLocation;
 
   const [invitees, setInvitees] = useState<DrawerInvitee[]>([]);
   const [reminders, setReminders] = useState<number[]>([]);
@@ -208,6 +215,7 @@ export default function EventDetailDrawer({ event, userId, onClose, onEdit, onDu
         patientName: event.patient_name,
         includePromo: attachPromo,
         promoConfig: ACTIVE_BIRTHDAY_PROMO,
+        location: activeLocation,
       });
       const wishBody: Record<string, unknown> = {
         patient_id: event.patient_id,
@@ -254,11 +262,15 @@ export default function EventDetailDrawer({ event, userId, onClose, onEdit, onDu
 
   // Appointment-reminder template, prefilled with the event's date and time so
   // staff only review and hit send. The `*…*` line renders bold in WhatsApp.
+  const reminderClinicLines = getClinicContactLines(eventLocation);
+  const reminderClinicBlock = reminderClinicLines.length
+    ? `\n${reminderClinicLines.join('\n')}`
+    : '';
   const reminderLink = waNumber
     ? createWhatsAppUrl(
         waNumber,
         event
-          ? `Buen dia se le recuerda su cita:\nDia: ${longDateEsHN(event.date)}\nHora: ${timeSpanAmPm(event.start_time, event.end_time)}\nAgradecemos su puntualidad.\nFavor confirmar su asistencia y de no poder asistir a su cita programada favor informar lo antes posible para poder reprogramar.\n*En caso de no confirmar asistencia se reasignara su cupo a otro paciente.*`
+          ? `Buen dia se le recuerda su cita:\nDia: ${longDateEsHN(event.date)}\nHora: ${timeSpanAmPm(event.start_time, event.end_time)}\nAgradecemos su puntualidad.\nFavor confirmar su asistencia y de no poder asistir a su cita programada favor informar lo antes posible para poder reprogramar.${reminderClinicBlock}\n*En caso de no confirmar asistencia se reasignara su cupo a otro paciente.*`
           : '',
       )
     : '#';
@@ -510,6 +522,12 @@ export default function EventDetailDrawer({ event, userId, onClose, onEdit, onDu
                 </span>
               </Row>
 
+              {event.location_id && eventLocation?.name ? (
+                <Row icon={MapPin} label="Clínica">
+                  <span className="text-slate-800 dark:text-slate-100">{eventLocation.name}</span>
+                </Row>
+              ) : null}
+
               {event.location && (
                 <Row icon={MapPin} label="Ubicación">
                   <span className="text-slate-800 dark:text-slate-100">{event.location}</span>
@@ -518,9 +536,27 @@ export default function EventDetailDrawer({ event, userId, onClose, onEdit, onDu
 
               {event.cubiculo ? (
                 <Row icon={MapPin} label="Cubículo">
-                  <span className="inline-flex items-center rounded-full border border-cyan-200/80 bg-cyan-50/80 px-2.5 py-0.5 text-xs font-semibold text-cyan-700 dark:border-cyan-500/30 dark:bg-cyan-500/10 dark:text-cyan-200">
-                    Cubículo {event.cubiculo}
-                  </span>
+                  {(() => {
+                    const cubicleLabel = getCubicleLabel(eventLocation?.cubicles, event.cubiculo);
+                    const cubicleColor = getCubicleColor(eventLocation?.cubicles, event.cubiculo);
+                    return (
+                      <span
+                        className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-semibold"
+                        style={{
+                          borderColor: withAlpha(cubicleColor, 0.45),
+                          backgroundColor: withAlpha(cubicleColor, 0.1),
+                          color: cubicleColor,
+                        }}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: cubicleColor }}
+                          aria-hidden="true"
+                        />
+                        {cubicleLabel}
+                      </span>
+                    );
+                  })()}
                 </Row>
               ) : null}
 

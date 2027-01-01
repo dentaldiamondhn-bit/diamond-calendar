@@ -21,14 +21,11 @@ export const PRIORITIES = ['low', 'medium', 'high'] as const;
 export const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-// Cubicle assignment is optional and only ever 1, 2 or null (NULL = unassigned).
 const cubiculoSchema = z.preprocess((value) => {
-  if (value === '' || value === undefined) return null;
-  if (value === null) return null;
-  if (value === 1 || value === '1') return 1;
-  if (value === 2 || value === '2') return 2;
-  return value;
-}, z.union([z.literal(1), z.literal(2), z.null()]));
+  if (value === '' || value === undefined || value === null) return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isInteger(n) && n > 0 ? n : value;
+}, z.union([z.number().int().positive(), z.null()]));
 
 /**
  * Single source of truth for the event form (phase 3 — first Zod adoption).
@@ -52,6 +49,7 @@ export const eventFormSchema = z
     notes: z.string(),
     description: z.string(),
     location: z.string(),
+    location_id: z.string().optional(),
     cubiculo: cubiculoSchema,
     event_type: z.enum(EVENT_TYPES),
     status: z.enum(STATUSES),
@@ -120,6 +118,7 @@ export function defaultEventForm(): EventFormValues {
     notes: '',
     description: '',
     location: '',
+    location_id: '',
     cubiculo: 1,
     event_type: 'appointment',
     status: 'scheduled',

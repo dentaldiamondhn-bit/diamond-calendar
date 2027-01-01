@@ -11,10 +11,22 @@ import {
   filterConflictCheckableIds,
 } from '@/lib/dentistAvailability';
 import type { DentistConflict } from '@/lib/dentistAvailability';
+import { getActiveClinicLocationForUser, getClinicLocationById } from '@/lib/server/clinicLocation';
+import {
+  getActiveClinicCubicles,
+  getCubicleLabel,
+  resolveCubicleForLocation,
+} from '@/lib/clinicCubicles';
 
 export const runtime = 'nodejs';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeStoredCubiculo(value: unknown): number | null {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
 
 /** Strip stray `:ss` (browser time inputs / legacy rows) → `HH:MM`, else blank. */
 function normalizeStoredTime(t?: string | null): string {
@@ -25,22 +37,32 @@ function normalizeStoredTime(t?: string | null): string {
   return valid ? `${hh}:${mm}` : '';
 }
 
-function normalizeCubiculo(value: unknown): 1 | 2 | null {
-  if (value === null || value === undefined || value === '') return null;
-  const n = typeof value === 'number' ? value : Number(value);
-  if (n === 1 || n === 2) return n;
-  throw new ApiValidationError('cubiculo must be 1, 2, or null');
+interface CubicleConflictResult {
+  hasConflict: boolean;
+  conflictingEvent?: any;
+  otherCubiculoFree: boolean;
+  suggestedCubiculo: number | null;
 }
 
-/** Check for cubicle conflicts on a given date/time/cubicle. */
+function overlaps(startTime: string, endTime: string, eventStart: string, eventEnd: string): boolean {
+  return eventStart < endTime && eventEnd > startTime;
+}
+
+/** Check for cubicle conflicts on a given date/time within one clinic branch. */
 async function checkCubiculoConflict(
   supabase: ReturnType<typeof createServerServiceClient>,
-  cubiculo: 1 | 2,
-  date: string,
-  startTime: string,
-  endTime: string,
-  excludeEventId?: number
-): Promise<{ hasConflict: boolean; conflictingEvent?: any; otherCubiculoFree: boolean }> {
+  params: {
+    cubiculo: number;
+    date: string;
+    startTime: string;
+    endTime: string;
+    locationId: string | null;
+    cubiclesRaw: unknown;
+    excludeEventId?: number;
+  }
+): Promise<CubicleConflictResult> {
+  const { cubiculo, date, startTime, endTime, locationId, cubiclesRaw, excludeEventId } = params;
+
   let query = supabase
     .from('events')
     .select('id, patient_name, dentist, start_time, end_time, cubiculo, status')
@@ -48,49 +70,99 @@ async function checkCubiculoConflict(
     .eq('date', date)
     .neq('status', 'cancelled');
 
-  if (excludeEventId) {
-    query = query.neq('id', excludeEventId);
-  }
+  query = locationId ? query.eq('location_id', locationId) : query.is('location_id', null);
+  if (excludeEventId) query = query.neq('id', excludeEventId);
 
   const { data: events, error } = await query;
   if (error) throw error;
 
-  const timeStart = startTime;
-  const timeEnd = endTime;
-
   for (const event of events || []) {
     const eventStart = normalizeStoredTime(event.start_time);
     const eventEnd = normalizeStoredTime(event.end_time);
-    // Check for time overlap: existing.start < new.end && existing.end > new.start
-    if (eventStart < timeEnd && eventEnd > timeStart) {
-      // Check if the other cubicle is free during this slot
-      const otherCubiculo = cubiculo === 1 ? 2 : 1;
-      const { data: otherEvents } = await supabase
+    if (!overlaps(startTime, endTime, eventStart, eventEnd)) continue;
+
+    let suggestedCubiculo: number | null = null;
+    const candidates = getActiveClinicCubicles(cubiclesRaw).filter((c) => c.id !== cubiculo);
+    for (const candidate of candidates) {
+      let candidateQuery = supabase
         .from('events')
         .select('id, start_time, end_time')
-        .eq('cubiculo', otherCubiculo)
+        .eq('cubiculo', candidate.id)
         .eq('date', date)
         .neq('status', 'cancelled');
+      candidateQuery = locationId
+        ? candidateQuery.eq('location_id', locationId)
+        : candidateQuery.is('location_id', null);
+      if (excludeEventId) candidateQuery = candidateQuery.neq('id', excludeEventId);
 
-      let otherCubiculoFree = true;
-      if (otherEvents && otherEvents.length > 0) {
-        for (const otherEvent of otherEvents) {
-          if (normalizeStoredTime(otherEvent.start_time) < timeEnd && normalizeStoredTime(otherEvent.end_time) > timeStart) {
-            otherCubiculoFree = false;
-            break;
-          }
-        }
+      const { data: otherEvents, error: otherError } = await candidateQuery;
+      if (otherError) throw otherError;
+
+      const busy = (otherEvents || []).some((otherEvent) =>
+        overlaps(
+          startTime,
+          endTime,
+          normalizeStoredTime(otherEvent.start_time),
+          normalizeStoredTime(otherEvent.end_time)
+        )
+      );
+      if (!busy) {
+        suggestedCubiculo = candidate.id;
+        break;
       }
-
-      return {
-        hasConflict: true,
-        conflictingEvent: event,
-        otherCubiculoFree,
-      };
     }
+
+    return {
+      hasConflict: true,
+      conflictingEvent: event,
+      otherCubiculoFree: suggestedCubiculo !== null,
+      suggestedCubiculo,
+    };
   }
 
-  return { hasConflict: false, otherCubiculoFree: true };
+  return { hasConflict: false, otherCubiculoFree: true, suggestedCubiculo: null };
+}
+
+function cubiculoConflictBody(
+  cubiculo: number,
+  result: CubicleConflictResult,
+  cubiclesRaw: unknown
+): { message: string; conflict: Record<string, unknown> } {
+  const conflictEvent = result.conflictingEvent;
+  const cubicleName = getCubicleLabel(cubiclesRaw, cubiculo) || `Cubículo ${cubiculo}`;
+  const suggestedName =
+    result.suggestedCubiculo !== null
+      ? getCubicleLabel(cubiclesRaw, result.suggestedCubiculo) || `Cubículo ${result.suggestedCubiculo}`
+      : null;
+  const message =
+    `El ${cubicleName} ya está ocupado de ${formatClock12(conflictEvent.start_time)} a ` +
+    `${formatClock12(conflictEvent.end_time)} por ${conflictEvent.patient_name || 'un paciente'}` +
+    `${conflictEvent.dentist ? ` (${conflictEvent.dentist})` : ''}.` +
+    (suggestedName
+      ? ` ${suggestedName} está libre en ese horario.`
+      : ' No hay otro cubículo libre en ese horario.');
+  return {
+    message,
+    conflict: {
+      cubiculo,
+      cubicleName,
+      conflictingEvent: conflictEvent,
+      otherCubiculoFree: result.otherCubiculoFree,
+      suggestedCubiculo: result.suggestedCubiculo,
+      suggestedCubicleName: suggestedName,
+    },
+  };
+}
+
+async function resolveLocationForEventRequest(userId: string, rawLocationId: unknown) {
+  const id = typeof rawLocationId === 'string' ? rawLocationId.trim() : '';
+  if (id) {
+    if (!UUID_RE.test(id)) throw new ApiValidationError('location_id inválido');
+    const location = await getClinicLocationById(id);
+    if (!location) throw new ApiValidationError('La clínica seleccionada no existe');
+    return location;
+  }
+  return getActiveClinicLocationForUser(userId);
 }
 
 class ApiValidationError extends Error {
@@ -127,9 +199,14 @@ export async function GET(req: NextRequest) {
   if (dateTo && !DATE_RE.test(dateTo)) {
     return NextResponse.json({ error: 'date_to must be YYYY-MM-DD' }, { status: 400 });
   }
+  const locationIdParam = (searchParams.get('location_id') || '').trim();
+  if (locationIdParam && !UUID_RE.test(locationIdParam)) {
+    return NextResponse.json({ error: 'location_id inválido' }, { status: 400 });
+  }
 
   try {
     const supabase = createServerServiceClient();
+    const locationFilter = locationIdParam || (await getActiveClinicLocationForUser(userId)).id || null;
     // Visible events = owned OR invited (matches the `events` RLS predicate and the
     // realtime `event_invitees` binding, so invitee calendars actually populate).
     const aliasIds = calendarAliasIds(userId);
@@ -152,6 +229,7 @@ export async function GET(req: NextRequest) {
 
     if (dateFrom) query = query.gte('date', dateFrom);
     if (dateTo) query = query.lte('date', dateTo);
+    if (locationFilter) query = query.eq('location_id', locationFilter);
 
     const { data, error: dbError } = await query
       .order('date', { ascending: true })
@@ -191,6 +269,13 @@ export async function POST(req: Request) {
     } = body;
 
     const supabase = createServerServiceClient();
+    const clinicLocation = await resolveLocationForEventRequest(userId, body.location_id);
+    const cubiculoResolution = resolveCubicleForLocation(clinicLocation.cubicles, cubiculo, {
+      autoAssignSingle: true,
+    });
+    if (!cubiculoResolution.ok) throw new ApiValidationError(cubiculoResolution.error || 'cubiculo inválido');
+    const normalizedCubiculo = cubiculoResolution.cubiculo;
+    const eventLocationId = clinicLocation.id || null;
 
     // Server-side dentist availability (A may not see B's private calendar).
     // Refuse with 409 + DENTIST_CONFLICT unless `force_conflict` overrides it.
@@ -223,32 +308,24 @@ export async function POST(req: Request) {
       }
     }
 
-    const normalizedCubiculo = normalizeCubiculo(cubiculo);
-
-    // Cubicle conflict detection
+    // Cubicle conflict detection (scoped to this clinic branch)
     if (normalizedCubiculo && !forceConflicts) {
-      const cubiculoConflict = await checkCubiculoConflict(
-        supabase,
-        normalizedCubiculo,
-        effectiveDate,
-        effectiveStart,
-        effectiveEnd
-      );
+      const cubiculoConflict = await checkCubiculoConflict(supabase, {
+        cubiculo: normalizedCubiculo,
+        date: effectiveDate,
+        startTime: effectiveStart,
+        endTime: effectiveEnd,
+        locationId: eventLocationId,
+        cubiclesRaw: clinicLocation.cubicles,
+      });
       if (cubiculoConflict.hasConflict) {
-        const conflictEvent = cubiculoConflict.conflictingEvent!;
-        const otherCubiculo = normalizedCubiculo === 1 ? 2 : 1;
-        const message = `El ${normalizedCubiculo === 1 ? 'Cubículo 1' : 'Cubículo 2'} ya está ocupado de ${formatClock12(conflictEvent.start_time)} a ${formatClock12(conflictEvent.end_time)} por ${conflictEvent.patient_name || 'un paciente'}${conflictEvent.dentist ? ` (${conflictEvent.dentist})` : ''}.${cubiculoConflict.otherCubiculoFree ? ` El ${otherCubiculo === 1 ? 'Cubículo 1' : 'Cubículo 2'} está libre en ese horario.` : ` El ${otherCubiculo === 1 ? 'Cubículo 1' : 'Cubículo 2'} también está ocupado.`}`;
+        const { message, conflict } = cubiculoConflictBody(
+          normalizedCubiculo,
+          cubiculoConflict,
+          clinicLocation.cubicles
+        );
         return NextResponse.json(
-          {
-            error: message,
-            code: 'CUBICULO_CONFLICT',
-            conflict: {
-              cubiculo: normalizedCubiculo,
-              conflictingEvent: conflictEvent,
-              otherCubiculoFree: cubiculoConflict.otherCubiculoFree,
-              suggestedCubiculo: cubiculoConflict.otherCubiculoFree ? otherCubiculo : null,
-            },
-          },
+          { error: message, code: 'CUBICULO_CONFLICT', conflict },
           { status: 409 }
         );
       }
@@ -267,6 +344,7 @@ export async function POST(req: Request) {
 
     baseInsert.description = description || '';
     baseInsert.location = location || '';
+    baseInsert.location_id = eventLocationId;
     baseInsert.cubiculo = normalizedCubiculo;
     baseInsert.event_type = event_type || 'appointment';
     baseInsert.status = status || 'scheduled';
@@ -324,8 +402,20 @@ export async function PUT(req: Request) {
       if (n) updates.end_time = n;
       else delete updates.end_time;
     }
-    if (Object.prototype.hasOwnProperty.call(updates, 'cubiculo')) {
-      updates.cubiculo = normalizeCubiculo(updates.cubiculo);
+    if (Object.prototype.hasOwnProperty.call(updates, 'location_id')) {
+      const rawLocationId = updates.location_id;
+      if (
+        rawLocationId === null ||
+        rawLocationId === undefined ||
+        (typeof rawLocationId === 'string' && rawLocationId.trim() === '')
+      ) {
+        // Older clients / empty form value: keep the event's existing clinic.
+        delete updates.location_id;
+      } else if (typeof rawLocationId !== 'string' || !UUID_RE.test(rawLocationId.trim())) {
+        throw new ApiValidationError('location_id inválido');
+      } else {
+        updates.location_id = rawLocationId.trim();
+      }
     }
 
     const supabase = createServerServiceClient();
@@ -346,17 +436,57 @@ export async function PUT(req: Request) {
       );
     }
 
+    const existingLocationId = (existing.location_id as string | null | undefined) ?? null;
+    const requestedLocationId = typeof updates.location_id === 'string' ? updates.location_id : null;
+    const effectiveLocationId = requestedLocationId ?? existingLocationId;
+    const targetLocation = effectiveLocationId
+      ? await getClinicLocationById(effectiveLocationId)
+      : null;
+    if (requestedLocationId && !targetLocation) {
+      throw new ApiValidationError('La clínica seleccionada no existe');
+    }
+    if (requestedLocationId && targetLocation) {
+      updates.location_id = targetLocation.id;
+    }
+    const newLocationId = targetLocation?.id ?? effectiveLocationId;
+    const locationChanged = newLocationId !== existingLocationId;
+
+    const existingCubiculo = normalizeStoredCubiculo(existing.cubiculo);
+    let newCubiculo = existingCubiculo;
+    if (Object.prototype.hasOwnProperty.call(updates, 'cubiculo')) {
+      const cubiculoResolution = resolveCubicleForLocation(
+        targetLocation?.cubicles,
+        updates.cubiculo,
+        { autoAssignSingle: true }
+      );
+      if (!cubiculoResolution.ok) throw new ApiValidationError(cubiculoResolution.error || 'cubiculo inválido');
+      updates.cubiculo = cubiculoResolution.cubiculo;
+      newCubiculo = cubiculoResolution.cubiculo;
+    } else if (locationChanged) {
+      const activeCubicles = getActiveClinicCubicles(targetLocation?.cubicles);
+      if (newCubiculo !== null && !activeCubicles.some((c) => c.id === newCubiculo)) {
+        const fallback = activeCubicles.length === 1 ? activeCubicles[0].id : null;
+        updates.cubiculo = fallback;
+        newCubiculo = fallback;
+      }
+    }
+
     // Only gate when the schedule-relevant fields actually move AND the event is
     // not being cancelled (cancelling frees the slot).
     const newDate = updates.date ?? existing.date;
     const newStart = updates.start_time ?? existing.start_time;
     const newEnd = updates.end_time ?? existing.end_time;
     const newDentist = ((updates.dentist ?? existing.dentist) || '').trim();
-    const scheduleMoved =
+    const timeMoved =
       (updates.date !== undefined && updates.date !== existing.date) ||
       (updates.start_time !== undefined && updates.start_time !== existing.start_time) ||
-      (updates.end_time !== undefined && updates.end_time !== existing.end_time) ||
-      (updates.dentist !== undefined && updates.dentist !== (existing.dentist || ''));
+      (updates.end_time !== undefined && updates.end_time !== existing.end_time);
+    const dentistChanged =
+      updates.dentist !== undefined && updates.dentist !== (existing.dentist || '');
+    const scheduleMoved = timeMoved || dentistChanged;
+    const cubiculoChanged =
+      Object.prototype.hasOwnProperty.call(updates, 'cubiculo') &&
+      newCubiculo !== existingCubiculo;
     const becomingCancelled = (updates.status ?? existing.status) === 'cancelled';
 
     // The event's invitees are booked too: the dentist check can't see B's own
@@ -380,39 +510,6 @@ export async function PUT(req: Request) {
               error: dentistConflictMessage(newDentist),
               code: 'DENTIST_CONFLICT',
               conflicts: dentistConflicts,
-            },
-            { status: 409 }
-          );
-        }
-      }
-
-      // Cubicle conflict detection for PUT
-      const newCubiculo = updates.cubiculo !== undefined ? updates.cubiculo : existing.cubiculo;
-      if (newCubiculo && (newCubiculo === 1 || newCubiculo === 2)) {
-        const cubiculoConflict = await checkCubiculoConflict(
-          supabase,
-          newCubiculo,
-          newDate,
-          newStart,
-          newEnd,
-          Number(eventId)
-        );
-        if (cubiculoConflict.hasConflict) {
-          const conflictEvent = cubiculoConflict.conflictingEvent!;
-          const otherCubiculo = newCubiculo === 1 ? 2 : 1;
-          const message = `El ${newCubiculo === 1 ? 'Cubículo 1' : 'Cubículo 2'} ya está ocupado de ${formatClock12(conflictEvent.start_time)} a ${formatClock12(conflictEvent.end_time)} por ${conflictEvent.patient_name || 'un paciente'}${conflictEvent.dentist ? ` (${conflictEvent.dentist})` : ''}.${cubiculoConflict.otherCubiculoFree ? ` El ${otherCubiculo === 1 ? 'Cubículo 1' : 'Cubículo 2'} está libre en ese horario.` : ` El ${otherCubiculo === 1 ? 'Cubículo 1' : 'Cubículo 2'} también está ocupado.`}`;
-          // Match the POST handler's payload structure for cubicle conflicts
-          const conflictPayload = {
-            cubiculo: newCubiculo,
-            conflictingEvent: conflictEvent,
-            otherCubiculoFree: cubiculoConflict.otherCubiculoFree,
-            suggestedCubiculo: cubiculoConflict.otherCubiculoFree ? otherCubiculo : null,
-          };
-          return NextResponse.json(
-            {
-              error: message,
-              code: 'CUBICULO_CONFLICT',
-              conflict: conflictPayload,
             },
             { status: 409 }
           );
@@ -443,6 +540,36 @@ export async function PUT(req: Request) {
             );
           }
         }
+      }
+    }
+
+    // Cubicle conflicts are scoped to the event's clinic branch and are checked
+    // whenever the time, dentist, cubicle or location changes.
+    if (
+      newCubiculo &&
+      (timeMoved || dentistChanged || cubiculoChanged || locationChanged) &&
+      !becomingCancelled &&
+      !force_conflict
+    ) {
+      const cubiculoConflict = await checkCubiculoConflict(supabase, {
+        cubiculo: newCubiculo,
+        date: newDate,
+        startTime: newStart,
+        endTime: newEnd,
+        locationId: newLocationId,
+        cubiclesRaw: targetLocation?.cubicles,
+        excludeEventId: Number(eventId),
+      });
+      if (cubiculoConflict.hasConflict) {
+        const { message, conflict } = cubiculoConflictBody(
+          newCubiculo,
+          cubiculoConflict,
+          targetLocation?.cubicles
+        );
+        return NextResponse.json(
+          { error: message, code: 'CUBICULO_CONFLICT', conflict },
+          { status: 409 }
+        );
       }
     }
 

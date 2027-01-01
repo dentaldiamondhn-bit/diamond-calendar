@@ -16,6 +16,7 @@ export interface UserPreferences {
     language?: string;
     [key: string]: any;
   };
+  active_location_id?: string | null;
   updated_at?: string;
 }
 
@@ -99,7 +100,8 @@ export class UserPreferencesService {
             ...preferences
           }
         },
-        global_preferences: currentPrefs?.global_preferences || {}
+        global_preferences: currentPrefs?.global_preferences || {},
+        active_location_id: currentPrefs?.active_location_id ?? null
       };
 
       return await this.saveUserPreferences(updatedPrefs);
@@ -150,7 +152,8 @@ export class UserPreferencesService {
         global_preferences: {
           ...currentPrefs?.global_preferences || {},
           ...preferences
-        }
+        },
+        active_location_id: currentPrefs?.active_location_id ?? null
       };
 
       return await this.saveUserPreferences(updatedPrefs);

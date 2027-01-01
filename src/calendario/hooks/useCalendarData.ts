@@ -20,7 +20,8 @@ import {
 
 export const calendarKeys = {
   all: ['calendario'] as const,
-  events: (range: EventRange) => ['calendario', 'events', range] as const,
+  events: (range: EventRange, locationId: string) =>
+    ['calendario', 'events', range, locationId] as const,
   dobEvents: (range: EventRange) => ['calendario', 'dobEvents', range] as const,
   eventsList: ['calendario', 'events'] as const,
   tasks: ['calendario', 'tasks'] as const,
@@ -31,10 +32,15 @@ export const calendarKeys = {
 /** Events inside a date window — cache is keyed per range (C16: no full refetch on nav).
  *  `keepPreviousData` keeps the old range visible while the new range loads,
  *  preventing the full-screen spinner flash on every view switch. */
-export function useCalendarEvents(range: EventRange): UseQueryResult<ClinicEvent[], Error> {
+export function useCalendarEvents(
+  range: EventRange,
+  locationId = '',
+  enabled = true
+): UseQueryResult<ClinicEvent[], Error> {
   return useQuery({
-    queryKey: calendarKeys.events(range),
-    queryFn: () => CalendarRepository.getEvents(range),
+    queryKey: calendarKeys.events(range, locationId),
+    queryFn: () => CalendarRepository.getEvents(range, locationId),
+    enabled,
     placeholderData: keepPreviousData,
   });
 }

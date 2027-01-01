@@ -20,7 +20,8 @@ export interface EventInput {
   notes: string;
   description?: string;
   location?: string;
-  cubiculo?: 1 | 2 | null;
+  location_id?: string | null;
+  cubiculo?: number | null;
   event_type?: ClinicEvent['event_type'];
   status?: ClinicEvent['status'];
   priority?: ClinicEvent['priority'];
@@ -50,12 +51,21 @@ export class ApiError extends Error {
   }
 
   /** Convenience getter for cubicle conflict payloads (POST/PUT return conflict at top level). */
-  get conflict(): { cubiculo: 1 | 2; conflictingEvent: { patient_name: string; dentist?: string; start_time: string; end_time: string }; otherCubiculoFree: boolean; suggestedCubiculo: 1 | 2 | null } | undefined {
+  get conflict(): CubiculoConflictPayload | undefined {
     if (this.payload && typeof this.payload === 'object' && 'conflict' in this.payload) {
-      return (this.payload as { conflict: { cubiculo: 1 | 2; conflictingEvent: { patient_name: string; dentist?: string; start_time: string; end_time: string }; otherCubiculoFree: boolean; suggestedCubiculo: 1 | 2 | null } }).conflict;
+      return (this.payload as { conflict: CubiculoConflictPayload }).conflict;
     }
     return undefined;
   }
+}
+
+export interface CubiculoConflictPayload {
+  cubiculo: number;
+  cubicleName?: string;
+  conflictingEvent: { patient_name: string; dentist?: string; start_time: string; end_time: string };
+  otherCubiculoFree: boolean;
+  suggestedCubiculo: number | null;
+  suggestedCubicleName?: string | null;
 }
 
 /** True when the server refused the save because someone's schedule is double-booked. */
@@ -68,12 +78,7 @@ export function isDentistConflictError(err: unknown): err is ApiError {
 
 /** True when the server refused the save because the selected cubicle is double-booked. */
 export function isCubicleConflictError(err: unknown): err is ApiError & {
-  conflict: {
-    cubiculo: 1 | 2;
-    conflictingEvent: { patient_name: string; dentist?: string; start_time: string; end_time: string };
-    otherCubiculoFree: boolean;
-    suggestedCubiculo: 1 | 2 | null;
-  };
+  conflict: CubiculoConflictPayload;
 } {
   return (
     err instanceof ApiError &&
@@ -127,12 +132,13 @@ const REQUEST: RequestInit = {
  */
 export class CalendarRepository {
   // ---------------------------------------------------------------- events
-  static async getEvents(range?: EventRange): Promise<ClinicEvent[]> {
+  static async getEvents(range?: EventRange, locationId?: string): Promise<ClinicEvent[]> {
     const params = new URLSearchParams();
     if (range) {
       params.set('date_from', range.from);
       params.set('date_to', range.to);
     }
+    if (locationId?.trim()) params.set('location_id', locationId.trim());
     const qs = params.toString();
     return readJson<ClinicEvent[]>(
       await fetch(`/api/events${qs ? `?${qs}` : ''}`, REQUEST)

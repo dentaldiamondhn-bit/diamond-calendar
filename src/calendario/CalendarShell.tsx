@@ -8,7 +8,7 @@ import type { View } from 'react-big-calendar';
 import type { ClinicEvent, Task } from '@/lib/types-calendar';
 import { eventsToRbc, dateToDateStr, dateToTimeStr } from '@/calendario/rbcAdapter';
 import { viewToRange, type CalendarView } from '@/calendario/range';
-import { CLINIC_TIME_ZONE, clinicWallClockTimestamp } from '@/calendario/timezone';
+import { CLINIC_TIME_ZONE, clinicWallClockTimestamp, addMinutesToTime } from '@/calendario/timezone';
 import { useSwipeNavigation } from '@/calendario/useSwipeNavigation';
 import {
   useCalendarEvents,
@@ -35,6 +35,8 @@ import { btnPrimary, btnSecondary } from '@/calendario/glass';
 import { cn } from '@/lib/utils';
 import BirthdaysView from '@/calendario/BirthdaysView';
 import { CalendarToolbar } from '@/calendario/calendarComponents';
+import { useActiveClinicLocation } from '@/hooks/useActiveClinicLocation';
+import { getClinicBusinessHours } from '@/lib/clinicHours';
 
 const RbcCalendar = dynamic(() => import('@/calendario/RbcCalendar'), {
   ssr: false,
@@ -179,6 +181,12 @@ interface Props {
 
 export default function CalendarShell({ userId }: Props) {
   const { push } = useToast();
+  const { location: activeLocation, loading: locationLoading } = useActiveClinicLocation();
+  const activeLocationId = activeLocation?.id ?? '';
+  const businessHours = useMemo(
+    () => getClinicBusinessHours(activeLocation?.business_hours),
+    [activeLocation?.business_hours]
+  );
   const [view, setView] = useState<CalendarView>(initialView);
   const [date, setDate] = useState<Date>(() => parseDateStr(initialDateStr()));
   const [selectedDate, setSelectedDate] = useState<string | null>(initialDateStr());
@@ -220,7 +228,7 @@ export default function CalendarShell({ userId }: Props) {
     return swiped;
   };
 
-  const eventsQuery = useCalendarEvents(range);
+  const eventsQuery = useCalendarEvents(range, activeLocationId, !locationLoading);
   const dobEventsQuery = useDobEvents(range);
   const tasksQuery = useCalendarTasks();
   const remindersQuery = useCalendarReminders();
@@ -396,8 +404,8 @@ export default function CalendarShell({ userId }: Props) {
   /** Open the create modal pre-filled with a DOB event's patient details ("Agendar cita"). */
   const openScheduleCita = (event: ClinicEvent) => {
     setModalPrefill({
-      start: '09:00',
-      end: '09:30',
+      start: businessHours.open,
+      end: addMinutesToTime(businessHours.open, 30),
       patient_id: event.patient_id || '',
       patient_name: event.patient_name,
       phone: event.phone,
@@ -438,8 +446,8 @@ export default function CalendarShell({ userId }: Props) {
     setSelectedDate(dateToDateStr(slot.start));
     const timeView = view === 'week' || view === 'day';
     setModalPrefill({
-      start: timeView ? dateToTimeStr(slot.start) : '09:00',
-      end: timeView ? dateToTimeStr(slot.end) : '09:30',
+      start: timeView ? dateToTimeStr(slot.start) : businessHours.open,
+      end: timeView ? dateToTimeStr(slot.end) : addMinutesToTime(businessHours.open, 30),
     });
     setEditingEvent(null);
     setDuplicateOf(null);
@@ -628,6 +636,7 @@ if (eventsQuery.isPending && !eventsQuery.data) {
       {/* View switcher toolbar — Mes | Semana | Día | Agenda | Cumpleaños. */}
       <CalendarToolbar
         label={headerLabel(view, date)}
+        locationName={activeLocation?.name}
         view={view}
         views={VIEWS}
         onNavigate={(action) => {

@@ -210,8 +210,9 @@ export function AgendaEventCard({ event, title }: EventProps<RbcEvent>) {
  *  two uneven lines that pushed the grid down. Every control also carries a
  *  40px touch target on coarse pointers (h-10 below `sm`, back to h-8 above)
  *  so `Mes/Semana/Día/Agenda` stay comfortably tappable. */
-export function CalendarToolbar({ label, view, views, onNavigate, onView }: {
+export function CalendarToolbar({ label, locationName, view, views, onNavigate, onView }: {
   label: string;
+  locationName?: string;
   view: CalendarView;
   views: CalendarView[];
   onNavigate: (action: 'TODAY' | 'PREV' | 'NEXT' | Date) => void;
@@ -257,9 +258,17 @@ export function CalendarToolbar({ label, view, views, onNavigate, onView }: {
         {navBtn('PREV', 'Anterior')}
         {navBtn('NEXT', 'Siguiente')}
       </div>
-      <span className="px-1 text-center text-base font-semibold text-slate-100 flex-1 sm:text-left">
-        {label}
-      </span>
+      <div className="flex min-w-0 flex-1 items-center justify-center gap-2 sm:justify-start">
+        <span className="px-1 text-center text-base font-semibold text-slate-100 sm:text-left">
+          {label}
+        </span>
+        {locationName ? (
+          <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-teal-400/25 bg-teal-400/10 px-2.5 py-1 text-xs font-medium text-teal-200">
+            <span className="h-1.5 w-1.5 rounded-full bg-teal-400" aria-hidden="true" />
+            {locationName}
+          </span>
+        ) : null}
+      </div>
       <div className="flex flex-wrap items-center gap-1 sm:ml-auto">
         {viewList.map((v) => (
           <button
